@@ -81,6 +81,29 @@ def _iso_date(yyyymmdd) -> str:
     return f"{s[:4]}-{s[4:6]}-{s[6:8]}" if len(s) == 8 and s.isdigit() else ""
 
 
+def _json3_text(data: str) -> str:
+    """Join word fragments within a cue, skipping window metadata and line breaks."""
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        return ""
+    events = payload.get("events") if isinstance(payload, dict) else None
+    if not isinstance(events, list):
+        return ""
+    lines = []
+    for event in events:
+        segments = event.get("segs") if isinstance(event, dict) else None
+        if not isinstance(segments, list):
+            continue
+        line = "".join(
+            seg["utf8"] for seg in segments
+            if isinstance(seg, dict) and isinstance(seg.get("utf8"), str)
+        ).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def vtt_to_text(vtt: str) -> str:
     """Plain text from WebVTT: drop headers, timings, tags; collapse auto-caption repeats."""
     out: list[str] = []
@@ -201,7 +224,7 @@ class YouTubeChannel(Channel):
                 [
                     "--skip-download", "--no-simulate",
                     "--write-subs", "--write-auto-subs",
-                    "--sub-langs", ",".join(wanted), "--sub-format", "vtt",
+                    "--sub-langs", ",".join(wanted), "--sub-format", "vtt/json3",
                     "--print", "%(title)s",
                     "-o", "%(id)s.%(ext)s",
                     url,
@@ -209,17 +232,19 @@ class YouTubeChannel(Channel):
                 timeout,
                 cwd=tmp,
             )
-            files = [f for f in os.listdir(tmp) if f.endswith(".vtt")]
-            if not files:
-                raise ReachError(NOT_FOUND, f"no subtitles in {', '.join(wanted)} for this video")
+            files = [f for f in os.listdir(tmp) if f.endswith((".vtt", ".json3"))]
 
-            def rank(name: str) -> int:
+            def rank(name: str) -> tuple[int, bool]:
                 code = name.rsplit(".", 2)[-2] if name.count(".") >= 2 else ""
-                return wanted.index(code) if code in wanted else len(wanted)
+                return (wanted.index(code) if code in wanted else len(wanted), name.endswith(".json3"))
 
-            best = min(files, key=rank)
-            with open(os.path.join(tmp, best), encoding="utf-8", errors="replace") as fh:
-                text = vtt_to_text(fh.read())
+            for best in sorted(files, key=rank):
+                with open(os.path.join(tmp, best), encoding="utf-8", errors="replace") as fh:
+                    text = _json3_text(fh.read()) if best.endswith(".json3") else vtt_to_text(fh.read())
+                if text:
+                    break
+            else:
+                raise ReachError(NOT_FOUND, f"no subtitles in {', '.join(wanted)} for this video")
         title = next((ln for ln in out.splitlines() if ln.strip()), None)
         code = best.rsplit(".", 2)[-2] if best.count(".") >= 2 else None
         return [make_item(title=title, url=url, text=text, raw={"lang": code})]

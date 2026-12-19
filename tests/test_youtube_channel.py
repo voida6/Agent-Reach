@@ -109,3 +109,33 @@ def test_ytdlp_uses_system_trust_store_when_ssl_cert_file_is_set(monkeypatch):
     monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/corp-bundle.pem")
     argv = youtube._ytdlp_argv("--version")
     assert argv[argv.index("--compat-options") + 1] == "no-certifi"
+
+
+def test_subtitle_json3_fallback(monkeypatch):
+    def download(args, timeout, cwd):
+        assert args[args.index("--sub-format") + 1] == "vtt/json3"
+        root = Path(cwd)
+        (root / "id.fr.json3").write_text("{", encoding="utf-8")
+        (root / "id.en.json3").write_text(
+            '{"events":[{},{"segs":[{"utf8":"Hi"},{"utf8":" there!"}]},'
+            r'{"segs":[{"utf8":"\n"}]},{"segs":[{"utf8":"Again"}]}]}', encoding="utf-8",
+        )
+        (root / "id.de.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHallo")
+        return "Example"
+
+    monkeypatch.setattr("agent_reach.channels.youtube._run_ytdlp", download)
+    item, = YouTubeChannel()._ytdlp_subtitle(target="jNQXAC9IVRw", lang="fr,en,de", timeout=5)
+    assert item["text"] == "Hi there!\nAgain"
+    assert item["raw"] == {"lang": "en"}
+    assert item["title"] == "Example"
+
+
+def test_subtitle_prefers_vtt_for_same_language(monkeypatch):
+    def download(args, timeout, cwd):
+        (Path(cwd) / "id.en.json3").write_text('{"events":[{"segs":[{"utf8":"Other"}]}]}')
+        (Path(cwd) / "id.en.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello")
+        return "Example"
+
+    monkeypatch.setattr("agent_reach.channels.youtube._run_ytdlp", download)
+    item, = YouTubeChannel()._ytdlp_subtitle(target="jNQXAC9IVRw", lang="en", timeout=5)
+    assert item["text"] == "Hello"
